@@ -676,7 +676,7 @@ with tab1:
                 coloraxis_colorbar_title="Πολλαπλασιαστής",
                 margin=dict(t=80, b=70),
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
             zero_numbers = chart_data.loc[chart_data[frequency_column] == 0, "number"].astype(int).tolist()
             if zero_numbers:
                 st.info(
@@ -710,10 +710,10 @@ with tab1:
                     title=f"Τελευταίες {interval} κληρώσεις",
                 )
                 bucket_fig.update_layout(showlegend=False, yaxis=dict(dtick=1), margin=dict(t=55, r=10, l=10, b=10))
-                st.plotly_chart(bucket_fig, use_container_width=True)
+                st.plotly_chart(bucket_fig, width="stretch")
                 st.dataframe(
                     bucket_df.rename(columns={"category": "Κατηγορία εμφανίσεων", "number_count": "Πλήθος αριθμών", "numbers": "Αριθμοί"}),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
 
@@ -742,7 +742,7 @@ with tab1:
             st.success(f"Αποθηκεύτηκε και στον server: `{saved_path}`")
         st.session_state.analyzer.save_frequency_csv(display_stats, game_choice, latest=True)
         st.caption(f"Αυτόματο αντίγραφο server: `{EXPORT_DIR / f'{game_choice}_frequency_analysis_latest.csv'}`")
-        st.dataframe(display_stats, use_container_width=True, hide_index=True)
+        st.dataframe(display_stats, width="stretch", hide_index=True)
 
         st.subheader("Χρονική εξέλιξη σωρευτικών εμφανίσεων")
         timeline_numbers = st.multiselect(
@@ -772,7 +772,7 @@ with tab1:
                 title="Σωρευτικές εμφανίσεις ανά κλήρωση",
             )
             timeline_fig.update_layout(hovermode="x unified")
-            st.plotly_chart(timeline_fig, use_container_width=True)
+            st.plotly_chart(timeline_fig, width="stretch")
 
         st.subheader("Hot / Cold και καθυστερημένοι αριθμοί")
         hot_cold_window = st.selectbox(
@@ -800,7 +800,7 @@ with tab1:
             },
             title="Ενδεικτική κατάταξη hot/cold και καθυστερημένων αριθμών",
         )
-        st.plotly_chart(hot_cold_fig, use_container_width=True)
+        st.plotly_chart(hot_cold_fig, width="stretch")
         delayed_numbers = hot_cold.loc[hot_cold["draws_since_last"] > 10, "number"].astype(int).tolist()
         if delayed_numbers:
             st.warning(
@@ -815,7 +815,7 @@ with tab1:
                     "draws_since_last": "Κληρώσεις από τελευταία εμφάνιση",
                     "appearances": "Εμφανίσεις στο παράθυρο",
                 }),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
         else:
@@ -848,7 +848,7 @@ with tab2:
                 st.metric("Μέσο προσαρμοσμένο σκορ συνδυασμού", f"{score:.4f}")
                 st.dataframe(
                     pd.DataFrame(details).T.rename_axis("Αριθμός").reset_index(),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
 
@@ -884,7 +884,7 @@ with tab3:
         ).reset_index()
         summary["μέσες_επιτυχίες"] = summary["μέσες_επιτυχίες"].round(3)
         summary["τουλάχιστον_3"] = summary["τουλάχιστον_3"].round(2)
-        st.dataframe(summary, use_container_width=True, hide_index=True)
+        st.dataframe(summary, width="stretch", hide_index=True)
         fig_bt = px.bar(
             summary,
             x="strategy",
@@ -894,7 +894,7 @@ with tab3:
             labels={"strategy": "Στρατηγική", "μέσες_επιτυχίες": "Μέσες σωστές επιλογές / 5"},
             title=f"Μέση επίδοση σε {st.session_state.backtest_window_used} προηγούμενες κληρώσεις ανά δοκιμή",
         )
-        st.plotly_chart(fig_bt, use_container_width=True)
+        st.plotly_chart(fig_bt, width="stretch")
         fig_dist = px.box(
             bt_results,
             x="strategy",
@@ -905,7 +905,7 @@ with tab3:
             labels={"strategy": "Στρατηγική", "hits": "Σωστές επιλογές / 5"},
             title="Κατανομή ιστορικών επιτυχιών ανά στρατηγική",
         )
-        st.plotly_chart(fig_dist, use_container_width=True)
+        st.plotly_chart(fig_dist, width="stretch")
         if st.button("⚙️ Βελτιστοποίηση βαρών Hot+Overdue", key="optimize_backtest"):
             bt_df = st.session_state.analyzer.load_draws(game_choice)
             optimized = st.session_state.analyzer.optimize_hot_overdue(
@@ -917,7 +917,7 @@ with tab3:
                 st.session_state.optimized_backtest = optimized
         if st.session_state.get("optimized_backtest") is not None:
             st.subheader("Προτεινόμενες παράμετροι από το ιστορικό")
-            st.dataframe(st.session_state.optimized_backtest, use_container_width=True, hide_index=True)
+            st.dataframe(st.session_state.optimized_backtest, width="stretch", hide_index=True)
             st.caption("Η επιλογή γίνεται με βάση τις μέσες σωστές επιλογές στο ίδιο ιστορικό. Για αποφυγή overfitting, επιβεβαίωσε τις παραμέτρους σε νεότερο out-of-sample διάστημα.")
         bt_csv = summary.to_csv(index=False).encode("utf-8-sig")
         st.download_button("⬇️ Εξαγωγή σύνοψης backtest CSV", bt_csv, "hot_cold_backtest.csv", "text/csv", key="download_backtest")
@@ -944,8 +944,8 @@ with tab3:
         if st.session_state.get("combo_results") is not None and st.session_state.get("combo_game") == game_choice:
             combo_results = st.session_state.combo_results
             combo_summary = st.session_state.analyzer.summarize_combination_backtest(combo_results)
-            st.dataframe(combo_summary, use_container_width=True, hide_index=True)
+            st.dataframe(combo_summary, width="stretch", hide_index=True)
             if not combo_results.empty:
                 combo_chart = px.line(combo_results, x="draw_date", y="hits", markers=True, title="Hits επιλεγμένων combinations ανά target draw", labels={"draw_date": "Ημερομηνία", "hits": "Joint combination hits"})
-                st.plotly_chart(combo_chart, use_container_width=True)
+                st.plotly_chart(combo_chart, width="stretch")
                 st.download_button("⬇️ Εξαγωγή pair/triplet backtest CSV", combo_results.to_csv(index=False).encode("utf-8-sig"), "combination_backtest.csv", "text/csv", key="download_combo_backtest")
