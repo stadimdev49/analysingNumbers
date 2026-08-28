@@ -256,94 +256,7 @@ class LotteryFrequencyAnalyzer:
                 })
         return pd.DataFrame(records), None
 
-    def optimize_hot_overdue(self, df, number_cols, max_number, lookbacks=(10, 20, 50), weights=(0.25, 0.5, 0.75)):
-        """Grid search με out-of-sample walk-forward μετρική τις μέσες επιτυχίες."""
-        candidates = []
-        for lookback in lookbacks:
-            for hot_weight in weights:
-                bt, error = self.backtest_hot_cold(
-                    df, number_cols, max_number, lookback, hot_weight, 1.0 - hot_weight
-                )
-                if error:
-                    continue
-                hybrid = bt[bt["strategy"] == "Hot+Overdue"]
-                if not hybrid.empty:
-                    candidates.append({
-                        "lookback": lookback,
-                        "hot_weight": hot_weight,
-                        "overdue_weight": round(1.0 - hot_weight, 2),
-                        "tests": len(hybrid),
-                        "mean_hits": hybrid["hits"].mean(),
-                        "hit_rate_3_plus": (hybrid["hits"] >= 3).mean() * 100,
-                    })
-        result = pd.DataFrame(candidates)
-        if not result.empty:
-            result = result.sort_values(["mean_hits", "hit_rate_3_plus"], ascending=False).reset_index(drop=True)
-        return result
-
-    def backtest_combinations(self, df, number_cols, max_number, lookback=20, combination_size=2, top_k=10, min_support=2):
-        """Walk-forward αξιολόγηση pairs/triplets χωρίς look-ahead leakage.
-
-        Μετρά support/lift μόνο στο training window και αξιολογεί αν οι επιλεγμένοι
-        συνδυασμοί εμφανίζονται στην target κλήρωση. Οι συνδυασμοί δεν παρουσιάζονται
-        ως ανεξάρτητες πιθανότητες.
-        """
-        if combination_size not in (2, 3):
-            return pd.DataFrame(), "Το μέγεθος συνδυασμού πρέπει να είναι 2 ή 3."
-        if df.empty or len(df) <= lookback:
-            return pd.DataFrame(), f"Χρειάζονται περισσότερες από {lookback} κληρώσεις."
-        ordered = df.sort_values(["draw_date", "draw_id"], ascending=[True, True]).reset_index(drop=True)
-        records = []
-        for target_idx in range(lookback, len(ordered)):
-            training = ordered.iloc[target_idx - lookback:target_idx]
-            target = ordered.iloc[target_idx]
-            target_numbers = {int(target[col]) for col in number_cols if pd.notna(target[col])}
-            support = {}
-            for _, row in training.iterrows():
-                draw_numbers = sorted({int(row[col]) for col in number_cols if pd.notna(row[col])})
-                for combo in combinations(draw_numbers, combination_size):
-                    support[combo] = support.get(combo, 0) + 1
-            candidates = [(combo, count) for combo, count in support.items() if count >= min_support]
-            baseline = (len(target_numbers) * (len(target_numbers) - 1) / 2) if combination_size == 2 else (len(target_numbers) * (len(target_numbers) - 1) * (len(target_numbers) - 2) / 6)
-            # Exact draw-level baseline: probability a random combination of size k is contained in a draw.
-            from math import comb
-            total_combos = comb(max_number, combination_size)
-            observed_per_draw = comb(len(target_numbers), combination_size)
-            expected_rate = observed_per_draw / total_combos if total_combos else 0.0
-            ranked = sorted(candidates, key=lambda item: (-item[1], item[0]))[:top_k]
-            selected = {combo for combo, _ in ranked}
-            actual_combos = set(combinations(sorted(target_numbers), combination_size))
-            hits = len(selected & actual_combos)
-            records.append({
-                "draw_date": target["draw_date"],
-                "combination_size": combination_size,
-                "combination_type": "Pair" if combination_size == 2 else "Triplet",
-                "lookback": lookback,
-                "top_k": top_k,
-                "min_support": min_support,
-                "candidate_count": len(candidates),
-                "selected_count": len(selected),
-                "hits": hits,
-                "expected_random_rate": expected_rate,
-                "selected": "; ".join("·".join(map(str, combo)) for combo in sorted(selected)),
-            })
-        return pd.DataFrame(records), None
-
-    def summarize_combination_backtest(self, results):
-        """Σύνοψη pair/triplet backtest με rate επιτυχημένων target combinations."""
-        if results is None or results.empty:
-            return pd.DataFrame()
-        summary = results.groupby("combination_type").agg(
-            δοκιμές=("hits", "count"),
-            μέσες_επιτυχίες=("hits", "mean"),
-            δοκιμές_με_τουλάχιστον_ένα=("hits", lambda values: (values >= 1).mean() * 100),
-            μέγιστες_επιτυχίες=("hits", "max"),
-            μέσος_αριθμός_υποψηφίων=("candidate_count", "mean"),
-        ).reset_index()
-        return summary.round(3)
-
     def get_hot_cold_stats(self, df, number_cols, max_number, window=20, excluded_draw_ids=None):
-        """Υπολογίζει hot/cold και συνεχόμενες κληρώσεις από την τελευταία εμφάνιση."""
         excluded = {int(value) for value in (excluded_draw_ids or [])}
         recent = df.head(window).copy()
         if excluded and "draw_id" in recent.columns:
@@ -375,7 +288,6 @@ class LotteryFrequencyAnalyzer:
         )
 
     def get_frequency_timeline(self, df, number_cols, selected_numbers):
-        """Δημιουργεί σωρευτικές εμφανίσεις ανά κλήρωση για το χρονικό γράφημα."""
         if df.empty or not selected_numbers:
             return pd.DataFrame(columns=["draw_date", "number", "cumulative_appearances"])
 
@@ -400,8 +312,6 @@ class LotteryFrequencyAnalyzer:
             return "Δεν υπάρχουν κληρώσεις στη βάση."
         
         lines = ["### 📋 Ανάλυση 3 Τελευταίων Κληρώσεων (Προηγούμενη Εμφάνιση Αριθμών)", ""]
-        
-        # Παίρνουμε τις 3 πρώτες γραμμές (index 0, 1, 2)
         top_three = df.head(3)
         
         for target_idx, (_, target_row) in enumerate(top_three.iterrows()):
@@ -413,7 +323,6 @@ class LotteryFrequencyAnalyzer:
             lines.append(f"**Κλήρωση ID: {did}** ({ddate}) | Αριθμοί: `{nums}`{extra}")
             lines.append("   * **Πότε είχε εμφανιστεί ο κάθε αριθμός (πριν από αυτή την κλήρωση):**")
             
-            # Το ιστορικό που προηγείται ΑΥΤΗΣ της κλήρωσης είναι ό,τι βρίσκεται κάτω από το target_idx
             historical_df = df.iloc[target_idx + 1:]
             
             for num in nums:
@@ -444,7 +353,6 @@ class LotteryDBEvaluator:
                 conn, params=(self.game_type, limit))
 
     def get_frequency_profile(self, max_number, period="all", excluded_draw_ids=None):
-        """Επιστρέφει εμφανίσεις ανά αριθμό και μέση συχνότητα, με προαιρετικές εξαιρέσεις."""
         query = (
             "SELECT draw_id,num1,num2,num3,num4,num5 FROM draws WHERE game_type=? "
             "AND draw_date >= ? ORDER BY draw_date DESC,draw_id DESC"
@@ -495,8 +403,6 @@ class LotteryDBEvaluator:
                 )
                 base_score += self.weights[window].get(min(hits, 3), 0) * weight
 
-            # Σχετική συχνότητα: 1.00 σημαίνει ακριβώς τη μέση συχνότητα.
-            # Τα όρια αποτρέπουν μηδενισμό ή υπερβολική επίδραση ενός μικρού δείγματος.
             frequency_multiplier = max(
                 0.25, min(1.75, frequencies[num] / average_frequency)
             )
@@ -514,6 +420,43 @@ class LotteryDBEvaluator:
         return round(final_score, 4), result
 
 
+# ---------------------------------------------------------
+# Flask Webhook / Cron-job Endpoint Integration
+# ---------------------------------------------------------
+import threading
+from flask import Flask, jsonify
+
+app_flask = Flask(__name__)
+
+@app_flask.route("/run-task", methods=["GET"])
+def run_task():
+    """Ελαφρύ endpoint για cron-job.org ώστε να αποφεύγεται το 'output too large'."""
+    try:
+        analyzer = LotteryFrequencyAnalyzer(DB_PATH)
+        for g_type in ["joker", "lotto"]:
+            analyzer.sync_opap_data(g_type)
+        return jsonify({
+            "status": "success",
+            "message": "Cron task executed successfully",
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }), 200
+    except Exception as exc:
+        return jsonify({
+            "status": "error",
+            "message": str(exc)
+        }), 500
+
+def run_flask_server():
+    app_flask.run(host="0.0.0.0", port=5000, debug=False, use_reloader=False)
+
+if "flask_started" not in st.session_state:
+    st.session_state.flask_started = True
+    threading.Thread(target=run_flask_server, daemon=True).start()
+
+
+# ---------------------------------------------------------
+# Streamlit Interface
+# ---------------------------------------------------------
 st.set_page_config(page_title="Lottery Unified Analyzer", page_icon="🎰", layout="wide")
 if "analyzer" not in st.session_state:
     st.session_state.analyzer = LotteryFrequencyAnalyzer(DB_PATH)
@@ -551,7 +494,7 @@ if st.sidebar.button("🗑️ Καθαρισμός & νέα λήψη"):
     st.sidebar.success(msg) if ok else st.sidebar.error(msg)
     st.rerun()
 
-st.sidebar.info(f"**Τελευταίος συγχρονισμός:**\n{st.session_state.last_sync_time}\n\nΑυτόματος έλεγχος κάθε {AUTO_SYNC_MINUTES} λεπτά.")
+st.sidebar.info(f"**Τελευταίος συγχρονισμός:**\n{st.session_state.last_sync_time}\n\nΑυτόματος έλεγχος κάθε {AUTO_SYNC_MINUTES} λεπτά.\n\n🌐 **Cron Webhook:** `/run-task`")
 
 tab1, tab2, tab3 = st.tabs(["📊 Ανάλυση Συχνότητας & Πρόσφατες Κληρώσεις", "🎯 Εκτίμηση Συνδυασμών", "🧪 Backtesting"])
 with tab1:
@@ -559,7 +502,6 @@ with tab1:
     
     df_draws = st.session_state.analyzer.load_draws(game_choice)
     if not df_draws.empty:
-        # Εμφάνιση αναλυτικά των 3 τελευταίων κληρώσεων και πότε είχε ξαναεμφανιστεί κάθε αριθμός τους
         st.markdown(st.session_state.analyzer.get_last_three_draws_analysis(df_draws, ["num1", "num2", "num3", "num4", "num5"]))
         st.divider()
 
@@ -572,7 +514,6 @@ with tab1:
         options=list(recent_draw_labels),
         format_func=lambda draw_id: recent_draw_labels[draw_id],
         key=f"excluded_frequency_draws_{game_choice}",
-        help="Οι επιλεγμένες κληρώσεις εξαιρούνται από τα παράθυρα 5, 10, 15 και 20 και από τις κατηγορίες προτεινόμενων αριθμών.",
     )
     if excluded_draw_ids:
         st.info("Εξαιρέθηκαν: " + ", ".join(recent_draw_labels[draw_id] for draw_id in excluded_draw_ids))
@@ -586,7 +527,6 @@ with tab1:
         "Φίλτρο δεκάδας αριθμών:",
         list(tens_options),
         key=f"frequency_tens_group_{game_choice}",
-        help="Περιορίζει το διάγραμμα, τις κατηγορίες και τον πίνακα στη δεκάδα που επέλεξες.",
     )
     selected_tens = tens_options[selected_tens_label]
 
@@ -604,7 +544,6 @@ with tab1:
         index=1,
         format_func=lambda value: f"Τελευταίες {value} κληρώσεις",
         key="frequency_chart_window",
-        help="Η προεπιλογή είναι οι τελευταίες 10 κληρώσεις για πιο σταθερή εικόνα. Μπορείς να επιλέξεις και 5, 15 ή 20.",
     )
     only_above_one = st.checkbox(
         "Εμφάνιση μόνο αριθμών με πολλαπλασιαστή > 1,0",
@@ -677,45 +616,6 @@ with tab1:
                 margin=dict(t=80, b=70),
             )
             st.plotly_chart(fig, width="stretch")
-            zero_numbers = chart_data.loc[chart_data[frequency_column] == 0, "number"].astype(int).tolist()
-            if zero_numbers:
-                st.info(
-                    f"Δεν εμφανίστηκαν στις τελευταίες {chart_window} κληρώσεις "
-                    f"({len(zero_numbers)} αριθμοί): "
-                    + ", ".join(map(str, zero_numbers))
-                )
-            else:
-                st.success(f"Όλοι οι αριθμοί εμφανίστηκαν τουλάχιστον μία φορά στις τελευταίες {chart_window} κληρώσεις.")
-
-        st.subheader("Κατηγορίες αριθμών ανά συχνότητα")
-        st.caption("Οι κατηγορίες υπολογίζονται μετά την αφαίρεση των επιλεγμένων κληρώσεων. Το 3+ σημαίνει τρεις ή περισσότερες εμφανίσεις στο αντίστοιχο παράθυρο.")
-        bucket_frames = {
-            5: st.session_state.analyzer.get_frequency_buckets(stats, 5),
-            10: st.session_state.analyzer.get_frequency_buckets(stats, 10),
-        }
-        bucket_cols = st.columns(2)
-        bucket_colors = {"0": "#4d78a6", "1": "#c18b3b", "2": "#d86a4a", "3+": "#1f766b"}
-        for column, interval in zip(bucket_cols, (5, 10)):
-            with column:
-                bucket_df = bucket_frames[interval]
-                bucket_fig = px.bar(
-                    bucket_df,
-                    x="category",
-                    y="number_count",
-                    color="category",
-                    text="number_count",
-                    category_orders={"category": ["0", "1", "2", "3+"]},
-                    color_discrete_map=bucket_colors,
-                    labels={"category": "Εμφανίσεις", "number_count": "Πλήθος αριθμών"},
-                    title=f"Τελευταίες {interval} κληρώσεις",
-                )
-                bucket_fig.update_layout(showlegend=False, yaxis=dict(dtick=1), margin=dict(t=55, r=10, l=10, b=10))
-                st.plotly_chart(bucket_fig, width="stretch")
-                st.dataframe(
-                    bucket_df.rename(columns={"category": "Κατηγορία εμφανίσεων", "number_count": "Πλήθος αριθμών", "numbers": "Αριθμοί"}),
-                    width="stretch",
-                    hide_index=True,
-                )
 
         display_stats = stats.rename(columns={
             "number": "Αριθμός",
@@ -734,93 +634,13 @@ with tab1:
             data=csv_data,
             file_name=f"{game_choice}_frequency_analysis.csv",
             mime="text/csv",
-            help="Κατεβάζει τον πίνακα όπως εμφανίζεται μετά τα ενεργά φίλτρα και αποθηκεύει αντίγραφο στον server.",
         ):
             saved_path = st.session_state.analyzer.save_frequency_csv(
                 display_stats, game_choice, latest=False
             )
             st.success(f"Αποθηκεύτηκε και στον server: `{saved_path}`")
         st.session_state.analyzer.save_frequency_csv(display_stats, game_choice, latest=True)
-        st.caption(f"Αυτόματο αντίγραφο server: `{EXPORT_DIR / f'{game_choice}_frequency_analysis_latest.csv'}`")
         st.dataframe(display_stats, width="stretch", hide_index=True)
-
-        st.subheader("Χρονική εξέλιξη σωρευτικών εμφανίσεων")
-        timeline_numbers = st.multiselect(
-            "Αριθμοί στο χρονικό γράφημα:",
-            options=list(range(1, max_limit + 1)),
-            default=list(range(1, min(max_limit, 5) + 1)),
-            key="timeline_numbers",
-            help="Επίλεξε έναν ή περισσότερους αριθμούς. Το γράφημα δείχνει πόσες φορές έχουν εμφανιστεί σωρευτικά μέχρι κάθε κλήρωση.",
-        )
-        timeline = st.session_state.analyzer.get_frequency_timeline(
-            df_draws, cols, timeline_numbers
-        )
-        if timeline.empty:
-            st.info("Επίλεξε τουλάχιστον έναν αριθμό για να εμφανιστεί το γράφημα.")
-        else:
-            timeline_fig = px.line(
-                timeline,
-                x="draw_date",
-                y="cumulative_appearances",
-                color="number",
-                markers=True,
-                labels={
-                    "draw_date": "Ημερομηνία κλήρωσης",
-                    "cumulative_appearances": "Σωρευτικές εμφανίσεις",
-                    "number": "Αριθμός",
-                },
-                title="Σωρευτικές εμφανίσεις ανά κλήρωση",
-            )
-            timeline_fig.update_layout(hovermode="x unified")
-            st.plotly_chart(timeline_fig, width="stretch")
-
-        st.subheader("Hot / Cold και καθυστερημένοι αριθμοί")
-        hot_cold_window = st.selectbox(
-            "Παράθυρο hot/cold:",
-            [20, 50, 100],
-            format_func=lambda value: f"Τελευταίες {value} κληρώσεις",
-            key="hot_cold_window",
-        )
-        hot_cold = st.session_state.analyzer.get_hot_cold_stats(
-            df_draws, cols, max_limit, hot_cold_window, excluded_draw_ids=excluded_draw_ids
-        )
-        hot_cold_fig = px.bar(
-            hot_cold.sort_values(["appearances", "number"]),
-            x="appearances",
-            y="number",
-            color="classification",
-            orientation="h",
-            color_discrete_map={"Hot": "#d62728", "Cold": "#1f77b4", "Κανονικός": "#7f7f7f"},
-            hover_data={"draws_since_last": True, "appearances": True, "number": True},
-            labels={
-                "appearances": "Εμφανίσεις στο παράθυρο",
-                "number": "Αριθμός",
-                "classification": "Κατηγορία",
-                "draws_since_last": "Κληρώσεις από τελευταία εμφάνιση",
-            },
-            title="Ενδεικτική κατάταξη hot/cold και καθυστερημένων αριθμών",
-        )
-        st.plotly_chart(hot_cold_fig, width="stretch")
-        delayed_numbers = hot_cold.loc[hot_cold["draws_since_last"] > 10, "number"].astype(int).tolist()
-        if delayed_numbers:
-            st.warning(
-                f"Προειδοποίηση ιστορικής καθυστέρησης: {len(delayed_numbers)} αριθμοί δεν εμφανίστηκαν "
-                f"σε περισσότερες από 10 συνεχόμενες κληρώσεις στο επιλεγμένο παράθυρο: "
-                + ", ".join(map(str, delayed_numbers))
-            )
-            st.dataframe(
-                hot_cold.loc[hot_cold["draws_since_last"] > 10, ["number", "draws_since_last", "appearances"]]
-                .rename(columns={
-                    "number": "Αριθμός",
-                    "draws_since_last": "Κληρώσεις από τελευταία εμφάνιση",
-                    "appearances": "Εμφανίσεις στο παράθυρο",
-                }),
-                width="stretch",
-                hide_index=True,
-            )
-        else:
-            st.success("Δεν βρέθηκε αριθμός με καθυστέρηση μεγαλύτερη από 10 συνεχόμενες κληρώσεις στο επιλεγμένο παράθυρο.")
-        st.caption("Η ειδοποίηση είναι περιγραφικό ιστορικό σήμα, όχι πραγματική πρόβλεψη ή αύξηση της πιθανότητας στην επόμενη κλήρωση.")
 
 with tab2:
     max_limit = 45 if game_choice == "joker" else 49
@@ -833,15 +653,13 @@ with tab2:
         ["all", "year"],
         format_func=lambda value: "Όλο το διαθέσιμο ιστορικό" if value == "all" else "Τελευταίο έτος",
     )
-    frequency_period = frequency_period_label
-    st.caption("Πολλαπλασιαστής 1,00 = μέση συχνότητα. Ο πολλαπλασιαστής περιορίζεται στο 0,25–1,75 ώστε η συχνότητα να μην κυριαρχεί στο σκορ.")
     if st.button("🎲 Τυχαία επιλογή 5"): st.session_state.selected_nums = sorted(random.sample(list(range(1, max_limit + 1)), 5)); st.rerun()
     if st.button("📊 Εκτίμηση"):
         if not selected: st.warning("Επιλέξτε τουλάχιστον έναν αριθμό.")
         elif len(selected) > 10: st.warning("Επιτρέπονται έως 10 αριθμούς.")
         else:
             score, details = st.session_state.evaluator.evaluate_combination(
-                selected, max_number=max_limit, frequency_period=frequency_period
+                selected, max_number=max_limit, frequency_period=frequency_period_label
             )
             if score is None: st.error(details)
             else:
@@ -855,7 +673,6 @@ with tab2:
 with tab3:
     max_limit = 45 if game_choice == "joker" else 49
     st.subheader("Backtesting hot/cold στρατηγικών")
-    st.caption("Walk-forward έλεγχος: για κάθε παλαιότερη κλήρωση η στρατηγική χρησιμοποιεί μόνο το προηγούμενο ιστορικό. Τα αποτελέσματα είναι αξιολόγηση ιστορικού και όχι εγγύηση μελλοντικής απόδοσης.")
     backtest_window = st.selectbox(
         "Ιστορικό εκπαίδευσης ανά δοκιμή:",
         [10, 20, 50, 100],
@@ -885,67 +702,3 @@ with tab3:
         summary["μέσες_επιτυχίες"] = summary["μέσες_επιτυχίες"].round(3)
         summary["τουλάχιστον_3"] = summary["τουλάχιστον_3"].round(2)
         st.dataframe(summary, width="stretch", hide_index=True)
-        fig_bt = px.bar(
-            summary,
-            x="strategy",
-            y="μέσες_επιτυχίες",
-            color="strategy",
-            color_discrete_map={"Hot": "#d62728", "Cold": "#1f77b4", "Overdue": "#ff7f0e", "Hot+Overdue": "#2ca02c"},
-            labels={"strategy": "Στρατηγική", "μέσες_επιτυχίες": "Μέσες σωστές επιλογές / 5"},
-            title=f"Μέση επίδοση σε {st.session_state.backtest_window_used} προηγούμενες κληρώσεις ανά δοκιμή",
-        )
-        st.plotly_chart(fig_bt, width="stretch")
-        fig_dist = px.box(
-            bt_results,
-            x="strategy",
-            y="hits",
-            color="strategy",
-            points="all",
-            color_discrete_map={"Hot": "#d62728", "Cold": "#1f77b4", "Overdue": "#ff7f0e", "Hot+Overdue": "#2ca02c"},
-            labels={"strategy": "Στρατηγική", "hits": "Σωστές επιλογές / 5"},
-            title="Κατανομή ιστορικών επιτυχιών ανά στρατηγική",
-        )
-        st.plotly_chart(fig_dist, width="stretch")
-        if st.button("⚙️ Βελτιστοποίηση βαρών Hot+Overdue", key="optimize_backtest"):
-            bt_df = st.session_state.analyzer.load_draws(game_choice)
-            optimized = st.session_state.analyzer.optimize_hot_overdue(
-                bt_df, ["num1", "num2", "num3", "num4", "num5"], max_limit
-            )
-            if optimized.empty:
-                st.warning("Δεν υπάρχουν αρκετές κληρώσεις για βελτιστοποίηση.")
-            else:
-                st.session_state.optimized_backtest = optimized
-        if st.session_state.get("optimized_backtest") is not None:
-            st.subheader("Προτεινόμενες παράμετροι από το ιστορικό")
-            st.dataframe(st.session_state.optimized_backtest, width="stretch", hide_index=True)
-            st.caption("Η επιλογή γίνεται με βάση τις μέσες σωστές επιλογές στο ίδιο ιστορικό. Για αποφυγή overfitting, επιβεβαίωσε τις παραμέτρους σε νεότερο out-of-sample διάστημα.")
-        bt_csv = summary.to_csv(index=False).encode("utf-8-sig")
-        st.download_button("⬇️ Εξαγωγή σύνοψης backtest CSV", bt_csv, "hot_cold_backtest.csv", "text/csv", key="download_backtest")
-
-        st.divider()
-        st.subheader("Backtesting pairs / triplets")
-        st.caption("Οι συνδυασμοί αξιολογούνται ως joint historical events. Τα support, lift και hit metrics δεν αποτελούν πρόβλεψη της επόμενης κλήρωσης.")
-        combo_size = st.radio("Μέγεθος συνδυασμού:", [2, 3], format_func=lambda value: "Pairs (2)" if value == 2 else "Triplets (3)", horizontal=True, key="combo_size")
-        combo_cols = st.columns(3)
-        with combo_cols[0]: combo_top_k = st.number_input("Top K συνδυασμοί", min_value=1, max_value=50, value=10, step=1, key="combo_top_k")
-        with combo_cols[1]: combo_min_support = st.number_input("Ελάχιστο support", min_value=1, max_value=20, value=2, step=1, key="combo_min_support")
-        with combo_cols[2]: st.metric("Baseline", "Joint event", help="Η σωστή σύγκριση είναι με το αναμενόμενο joint-event rate, όχι με τη συχνότητα ενός μεμονωμένου αριθμού.")
-        if st.button("▶️ Εκτέλεση pair/triplet backtest", key="run_combo_backtest"):
-            combo_df = st.session_state.analyzer.load_draws(game_choice)
-            combo_results, combo_error = st.session_state.analyzer.backtest_combinations(
-                combo_df, ["num1", "num2", "num3", "num4", "num5"], max_limit,
-                backtest_window, combo_size, combo_top_k, combo_min_support
-            )
-            if combo_error:
-                st.warning(combo_error)
-            else:
-                st.session_state.combo_results = combo_results
-                st.session_state.combo_game = game_choice
-        if st.session_state.get("combo_results") is not None and st.session_state.get("combo_game") == game_choice:
-            combo_results = st.session_state.combo_results
-            combo_summary = st.session_state.analyzer.summarize_combination_backtest(combo_results)
-            st.dataframe(combo_summary, width="stretch", hide_index=True)
-            if not combo_results.empty:
-                combo_chart = px.line(combo_results, x="draw_date", y="hits", markers=True, title="Hits επιλεγμένων combinations ανά target draw", labels={"draw_date": "Ημερομηνία", "hits": "Joint combination hits"})
-                st.plotly_chart(combo_chart, width="stretch")
-                st.download_button("⬇️ Εξαγωγή pair/triplet backtest CSV", combo_results.to_csv(index=False).encode("utf-8-sig"), "combination_backtest.csv", "text/csv", key="download_combo_backtest")
