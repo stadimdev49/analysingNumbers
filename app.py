@@ -1,3 +1,4 @@
+# app.py
 from datetime import datetime, timedelta
 import random
 import sqlite3
@@ -33,6 +34,7 @@ class LotteryFrequencyAnalyzer:
                     num3 INTEGER,
                     num4 INTEGER,
                     num5 INTEGER,
+                    num6 INTEGER,
                     extra INTEGER,
                     PRIMARY KEY (game_type, draw_id)
                 )
@@ -40,6 +42,8 @@ class LotteryFrequencyAnalyzer:
             )
             cursor = conn.execute("PRAGMA table_info(draws)")
             columns = [col[1] for col in cursor.fetchall()]
+            if "num6" not in columns:
+                conn.execute("ALTER TABLE draws ADD COLUMN num6 INTEGER")
             if "extra" not in columns:
                 conn.execute("ALTER TABLE draws ADD COLUMN extra INTEGER")
 
@@ -100,25 +104,30 @@ class LotteryFrequencyAnalyzer:
             return False, f"Αποτυχία λήψης από τον ΟΠΑΠ: {exc}", None
 
         saved = 0
+        req_count = 6 if game_type == "lotto" else 5
+        
         with sqlite3.connect(self.db_path) as conn:
             for draw in draws:
                 draw_id = draw.get("drawId") or draw.get("drawNo")
                 dtime = self._format_draw_time(draw.get("drawTime"))
                 numbers, extra = self._extract_numbers(draw)
                 
-                if draw_id is not None and len(numbers) >= 5:
-                    five = (numbers + [None] * 5)[:5]
+                if draw_id is not None and len(numbers) >= req_count:
+                    padded_nums = (numbers + [None] * req_count)[:req_count]
+                    n1, n2, n3, n4, n5 = padded_nums[:5]
+                    n6 = padded_nums[5] if game_type == "lotto" else None
+                    
                     conn.execute(
                         """
                         INSERT INTO draws
-                        (game_type, draw_id, draw_date, num1, num2, num3, num4, num5, extra)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (game_type, draw_id, draw_date, num1, num2, num3, num4, num5, num6, extra)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(game_type, draw_id) DO UPDATE SET
                             draw_date=excluded.draw_date, num1=excluded.num1,
                             num2=excluded.num2, num3=excluded.num3, num4=excluded.num4,
-                            num5=excluded.num5, extra=excluded.extra
+                            num5=excluded.num5, num6=excluded.num6, extra=excluded.extra
                         """,
-                        (game_type, int(draw_id), dtime, *five, extra),
+                        (game_type, int(draw_id), dtime, n1, n2, n3, n4, n5, n6, extra),
                     )
                     saved += 1
 
@@ -216,6 +225,7 @@ class LotteryFrequencyAnalyzer:
         if df.empty or len(df) <= lookback:
             return pd.DataFrame(), f"Χρειάζονται περισσότερες από {lookback} κληρώσεις."
 
+        pick_count = 6 if len(number_cols) >= 6 else 5
         ordered = df.sort_values(["draw_date", "draw_id"], ascending=[True, True]).reset_index(drop=True)
         records = []
         for target_idx in range(lookback, len(ordered)):
@@ -246,7 +256,7 @@ class LotteryFrequencyAnalyzer:
                 "Hot+Overdue": sorted(combined_score, key=lambda n: (-combined_score[n], n)),
             }
             for strategy, ranking in rankings.items():
-                picks = set(ranking[:5])
+                picks = set(ranking[:pick_count])
                 records.append({
                     "draw_date": target["draw_date"],
                     "strategy": strategy,
@@ -346,16 +356,21 @@ class LotteryDBEvaluator:
         self.weights = {5: {0: .556, 1: .348, 2: .084, 3: .012}, 10: {0: .307, 1: .385, 2: .217, 3: .091}, 15: {0: .169, 1: .321, 2: .283, 3: .227}, 20: {0: .096, 1: .231, 2: .281, 3: .393}}
         self.window_weights = {5: .15, 10: .25, 15: .30, 20: .30}
 
+    def _get_number_cols(self):
+        return ["num1", "num2", "num3", "num4", "num5", "num6"] if self.game_type == "lotto" else ["num1", "num2", "num3", "num4", "num5"]
+
     def fetch_recent_draws(self, limit=20):
+        cols_sql = ",".join(self._get_number_cols())
         with sqlite3.connect(self.db_path) as conn:
             return pd.read_sql_query(
-                "SELECT num1,num2,num3,num4,num5 FROM draws WHERE game_type=? ORDER BY draw_date DESC,draw_id DESC LIMIT ?",
+                f"SELECT {cols_sql} FROM draws WHERE game_type=? ORDER BY draw_date DESC, draw_id DESC LIMIT ?",
                 conn, params=(self.game_type, limit))
 
     def get_frequency_profile(self, max_number, period="all", excluded_draw_ids=None):
+        cols_sql = ",".join(self._get_number_cols())
         query = (
-            "SELECT draw_id,num1,num2,num3,num4,num5 FROM draws WHERE game_type=? "
-            "AND draw_date >= ? ORDER BY draw_date DESC,draw_id DESC"
+            f"SELECT draw_id, {cols_sql} FROM draws WHERE game_type=? "
+            "AND draw_date >= ? ORDER BY draw_date DESC, draw_id DESC"
         )
         params = [self.game_type]
         if period == "year":
@@ -371,10 +386,10 @@ class LotteryDBEvaluator:
             draws = draws.loc[~draws["draw_id"].isin(excluded)]
 
         counts = {number: 0 for number in range(1, max_number + 1)}
-        number_cols = ["num1", "num2", "num3", "num4", "num5"]
+        number_cols = self._get_number_cols()
         for _, row in draws.iterrows():
             for col in number_cols:
-                if pd.notna(row[col]):
+                if col in row and pd.notna(row[col]):
                     number = int(row[col])
                     if 1 <= number <= max_number:
                         counts[number] += 1
@@ -501,8 +516,10 @@ with tab1:
     st.subheader(f"Ανάλυση & 3 Τελευταίες Κληρώσεις ({'Τζόκερ' if game_choice == 'joker' else 'Λόττο'})")
     
     df_draws = st.session_state.analyzer.load_draws(game_choice)
+    number_columns = ["num1", "num2", "num3", "num4", "num5", "num6"] if game_choice == "lotto" else ["num1", "num2", "num3", "num4", "num5"]
+
     if not df_draws.empty:
-        st.markdown(st.session_state.analyzer.get_last_three_draws_analysis(df_draws, ["num1", "num2", "num3", "num4", "num5"]))
+        st.markdown(st.session_state.analyzer.get_last_three_draws_analysis(df_draws, number_columns))
         st.divider()
 
     recent_draw_labels = {}
@@ -553,11 +570,10 @@ with tab1:
     if df_draws.empty:
         st.warning("Δεν βρέθηκαν δεδομένα στη βάση. Πατήστε χειροκίνητη ενημέρωση.")
     else:
-        cols = ["num1", "num2", "num3", "num4", "num5"]
         max_limit = max_number_for_game
         stats = st.session_state.analyzer.get_appearance_counts(
             df_draws,
-            cols,
+            number_columns,
             intervals=(5, 10, 15, 20),
             number_values=range(1, max_limit + 1),
             excluded_draw_ids=excluded_draw_ids,
@@ -615,7 +631,7 @@ with tab1:
                 coloraxis_colorbar_title="Πολλαπλασιαστής",
                 margin=dict(t=80, b=70),
             )
-            st.plotly_chart(fig, width="stretch")
+            st.plotly_chart(fig, use_container_width=True)
 
         display_stats = stats.rename(columns={
             "number": "Αριθμός",
@@ -640,23 +656,27 @@ with tab1:
             )
             st.success(f"Αποθηκεύτηκε και στον server: `{saved_path}`")
         st.session_state.analyzer.save_frequency_csv(display_stats, game_choice, latest=True)
-        st.dataframe(display_stats, width="stretch", hide_index=True)
+        st.dataframe(display_stats, use_container_width=True, hide_index=True)
 
 with tab2:
     max_limit = 45 if game_choice == "joker" else 49
+    default_count = 6 if game_choice == "lotto" else 5
     st.subheader("Έλεγχος & Εκτίμηση Συνδυασμού")
-    if "selected_nums" not in st.session_state: st.session_state.selected_nums = [5, 12, 18, 25, 33]
+    if "selected_nums" not in st.session_state: st.session_state.selected_nums = [5, 12, 18, 25, 33, 40][:default_count]
     st.session_state.selected_nums = [n for n in st.session_state.selected_nums if n <= max_limit]
     selected = st.multiselect(f"Αριθμοί (1-{max_limit}):", range(1, max_limit + 1), default=st.session_state.selected_nums)
     frequency_period_label = st.selectbox(
         "Περίοδος υπολογισμού συχνότητας:",
         ["all", "year"],
         format_func=lambda value: "Όλο το διαθέσιμο ιστορικό" if value == "all" else "Τελευταίο έτος",
+        key="eval_freq_period",
     )
-    if st.button("🎲 Τυχαία επιλογή 5"): st.session_state.selected_nums = sorted(random.sample(list(range(1, max_limit + 1)), 5)); st.rerun()
+    if st.button(f"🎲 Τυχαία επιλογή {default_count}"): 
+        st.session_state.selected_nums = sorted(random.sample(list(range(1, max_limit + 1)), default_count))
+        st.rerun()
     if st.button("📊 Εκτίμηση"):
         if not selected: st.warning("Επιλέξτε τουλάχιστον έναν αριθμό.")
-        elif len(selected) > 10: st.warning("Επιτρέπονται έως 10 αριθμούς.")
+        elif len(selected) > 12: st.warning("Επιτρέπονται έως 12 αριθμοί.")
         else:
             score, details = st.session_state.evaluator.evaluate_combination(
                 selected, max_number=max_limit, frequency_period=frequency_period_label
@@ -666,7 +686,7 @@ with tab2:
                 st.metric("Μέσο προσαρμοσμένο σκορ συνδυασμού", f"{score:.4f}")
                 st.dataframe(
                     pd.DataFrame(details).T.rename_axis("Αριθμός").reset_index(),
-                    width="stretch",
+                    use_container_width=True,
                     hide_index=True,
                 )
 
@@ -682,7 +702,7 @@ with tab3:
     if st.button("▶️ Εκτέλεση backtest", key="run_backtest"):
         bt_df = st.session_state.analyzer.load_draws(game_choice)
         bt_results, bt_error = st.session_state.analyzer.backtest_hot_cold(
-            bt_df, ["num1", "num2", "num3", "num4", "num5"], max_limit, backtest_window
+            bt_df, number_columns, max_limit, backtest_window
         )
         if bt_error:
             st.warning(bt_error)
@@ -701,4 +721,4 @@ with tab3:
         ).reset_index()
         summary["μέσες_επιτυχίες"] = summary["μέσες_επιτυχίες"].round(3)
         summary["τουλάχιστον_3"] = summary["τουλάχιστον_3"].round(2)
-        st.dataframe(summary, width="stretch", hide_index=True)
+        st.dataframe(summary, use_container_width=True, hide_index=True)
